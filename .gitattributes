@@ -1,0 +1,2 @@
+# Auto-detect text files and normalize line endings to LF across Windows/macOS/Linux
+* text=auto eol=lf

@@ -1,52 +1,100 @@
-# Aureum Mini-ERP API (NestJS + Prisma + MySQL)
+# Aureum Mini-ERP API — الواجهة البرمجية الخلفية (NestJS + Prisma + MySQL)
 
-الواجهة البرمجية الخلفية الاحترافية لنظام **Aureum Mini-ERP**، مبنية بمنهجية حديثة عبر **NestJS (TypeScript)** و**Prisma ORM** وقاعدة بيانات **MySQL / MariaDB (XAMPP)**.
+![NestJS](https://img.shields.io/badge/NestJS-11-e0234e?logo=nestjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6?logo=typescript&logoColor=white)
+![Prisma](https://img.shields.io/badge/Prisma-6-2d3748?logo=prisma&logoColor=white)
+![MySQL](https://img.shields.io/badge/MySQL%20%2F%20MariaDB-InnoDB-4479a1?logo=mysql&logoColor=white)
+![Security](https://img.shields.io/badge/Auth-JWT%20%2B%20RBAC-b8860b)
+
+الواجهة البرمجية الخلفية الاحترافية لنظام **Aureum Mini-ERP**، مبنية بمنهجية حديثة عبر **NestJS (TypeScript)** و**Prisma ORM** وقاعدة بيانات **MySQL / MariaDB**، ومتكاملة بالكامل مع الواجهة الأمامية:
+
+* **مستودع الواجهة الأمامية (Angular 21):** https://github.com/waleed73325-gif/aureum-erp-angular
 
 ---
 
 ## المزايا المعمارية والأمنية
 
-* **مصادقة حقيقية بـ `JWT` + تشفير كلمات المرور بـ `bcryptjs`**.
+* **مصادقة حقيقية بـ `JWT` + تشفير كلمات المرور بـ `bcryptjs`** (دون إرجاع أي كلمة مرور مشفرة في الاستجابات).
 * **تحكم صارم في الصلاحيات (`RBAC`) على مستوى الخادم** عبر `JwtAuthGuard` و`RolesGuard` للأدوار الأربعة:
   * `مدير النظام` (`ADMIN`)
   * `محاسب مالي` (`ACCOUNTANT`)
   * `مسؤول مبيعات` (`SALES`) — مع إخفاء `costPrice` برمجياً من الخادم
   * `أمين مخزن` (`WAREHOUSE`)
-* **معاملات ذرية (`ACID Transactions`) عبر `prisma.\$transaction`**:
-  * **إصدار فاتورة مبيعات**: التحقق من توفر المخزون + خصم الكميات + تحديث ذمة العميل + إصدار سند قبض في الخزينة كعملية واحدة ذرية.
+* **معاملات ذرية (`ACID Transactions`) عبر `prisma.$transaction`**:
+  * **إصدار فاتورة مبيعات**: التحقق من توفر المخزون + خصم الكميات + تحديث ذمة العميل + إصدار سند قبض في الخزينة ككتلة واحدة.
   * **حذف فاتورة أو أمر شراء**: عكس كامل لأرصدة المخزون والذمم والسندات المرتبطة.
-  * **أوامر الشراء والاستلام**: تغذية المخزون وتحديث متوسط/سعر التكلفة وإثبات ذمة المورد وسند الصرف تلقائياً.
+  * **أوامر الشراء والاستلام**: تغذية المخزون وتحديث سعر التكلفة وإثبات ذمة المورد وسند الصرف تلقائياً.
 * **دقة مالية كاملة**: استخدام النوع `DECIMAL(18, 2)` لجميع الأرصدة والضرائب والمبالغ مع ترميز `utf8mb4_unicode_ci`.
-* **سجل مراقبة (`AuditLog`)**، وفلتر موحّد لأخطاء Prisma، وحماية `Helmet` و`CORS` و`Rate Limiting`، وتوثيق `Swagger UI` على `/api/docs`.
+* **حماية شاملة وتوثيق تفاعلي**: سجل مراقبة (`AuditLog`)، فلتر موحّد لأخطاء Prisma، `Helmet`، `CORS`، `Rate Limiting`، وتوثيق **Swagger UI** على `/api/docs`.
 
 ---
 
-## التشغيل السريع مع XAMPP MySQL
+## هيكلة المشروع
 
-1. تأكد من تشغيل خدمة **MySQL** في لوحة تحكم **XAMPP** (على المنفذ `3306`).
-2. أنشئ قاعدة البيانات (أو نفّذ من الطرفية):
+```text
+prisma/
+├── migrations/                 # ترحيلات قاعدة البيانات (MySQL InnoDB)
+├── schema.prisma               # مخطط الجداول الـ 13 والعلاقات
+└── seed.ts                     # بذر البيانات الأولية والحسابات التجريبية
+src/
+├── main.ts                     # الإقلاع، Global Prefix (/api)، CORS، Helmet، Swagger
+├── app.module.ts               # الوحدة الجذرية والحراس العامون (Throttler, JWT, Roles)
+├── prisma/                     # خدمة Prisma العامة
+├── common/                     # Constants, Decorators, Guards, Filters, Utils
+└── modules/                    # 12 وحدة: auth, audit, settings, users, customers, suppliers,
+                                # categories, products, invoices, purchases, transactions, employees
+```
+
+---
+
+## التشغيل السريع (XAMPP / MySQL)
+
+1. تأكد من تشغيل خدمة **MySQL** (مثلاً عبر **XAMPP** على المنفذ `3306`) وإنشاء القاعدة:
    ```sql
    CREATE DATABASE IF NOT EXISTS aureum_erp CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
    ```
-3. اضبط ملف `.env` (جاهز للعمل افتراضياً مع XAMPP `root` بدون كلمة مرور):
+2. انسخ ملف البيئة `.env.example` إلى `.env` وعدّل بيانات الاتصال عند الحاجة:
    ```env
    DATABASE_URL="mysql://root:@127.0.0.1:3306/aureum_erp"
    PORT=3000
-   JWT_SECRET="aureum-erp-super-secret-change-in-production-2026"
+   JWT_SECRET="change-this-secret-in-production"
    JWT_EXPIRES_IN="12h"
    CORS_ORIGIN="http://localhost:4200"
    ```
-4. تثبيت الحزم وبناء الجداول وبذر البيانات الأولية:
+3. تثبيت الحزم وبناء الجداول وبذر البيانات الأولية:
    ```bash
    npm install
    npm run db:generate
    npm run db:migrate
    npm run db:seed
    ```
-5. تشغيل الخادم في وضع التطوير:
+4. تشغيل الخادم في وضع التطوير:
    ```bash
    npm run start:dev
    ```
-6. تصفح التوثيق التفاعلي (Swagger):
-   * `http://localhost:3000/api/docs`
-   * فحص الحالة: `http://localhost:3000/api/health`
+5. روابط الفحص والتوثيق:
+   * **Swagger UI:** `http://localhost:3000/api/docs`
+   * **Health Check:** `http://localhost:3000/api/health`
+
+---
+
+## الحسابات الافتراضية للتجربة (`123456`)
+
+| اسم المستخدم | الدور الوظيفي |
+| :--- | :--- |
+| `admin` | مدير النظام |
+| `accountant` | محاسب مالي |
+| `sales` | مسؤول مبيعات |
+| `warehouse` | أمين مخزن |
+
+---
+
+## أوامر الصيانة والاختبار
+
+| الأمر | الوظيفة |
+| :--- | :--- |
+| `npm run lint` | فحص الأنواع (`tsc --noEmit`) |
+| `npm run build` | بناء النسخة الإنتاجية (`dist/`) |
+| `npm test` | تشغيل اختبارات الوحدة (`Jest`) |
+| `npm run format` | تنسيق الكود بواسطة `Prettier` |
+| `npm run db:seed` | بذر البيانات المرجعية في MySQL |
