@@ -1,10 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { InvoiceStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
-  IsEnum,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -17,36 +15,15 @@ import {
 import { VALID_PAYMENT_METHODS } from '../../../common/constants/roles.constant';
 
 export class CreateInvoiceItemDto {
-  @ApiProperty()
+  @ApiProperty({ description: 'معرف الصنف في قاعدة البيانات (يُؤخذ سعر البيع من الخادم حصراً)' })
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'معرف الصنف مطلوب' })
   productId!: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  productName?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  sku?: string;
 
   @ApiProperty({ example: 2 })
   @IsInt()
   @Min(1, { message: 'الكمية يجب أن تكون 1 على الأقل' })
   quantity!: number;
-
-  @ApiProperty({ example: 3850 })
-  @IsNumber()
-  @Min(0)
-  unitPrice!: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  total?: number;
 }
 
 export class CreateInvoiceDto {
@@ -60,19 +37,14 @@ export class CreateInvoiceDto {
   @IsNotEmpty({ message: 'العميل مطلوب' })
   customerId!: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  customerName?: string;
-
   @ApiProperty({ example: '2026-12-12' })
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'تاريخ الفاتورة مطلوب' })
   date!: string;
 
   @ApiProperty({ example: '2026-12-27' })
   @IsString()
-  @IsNotEmpty()
+  @IsNotEmpty({ message: 'تاريخ الاستحقاق مطلوب' })
   dueDate!: string;
 
   @ApiProperty({ type: [CreateInvoiceItemDto] })
@@ -82,57 +54,24 @@ export class CreateInvoiceDto {
   @Type(() => CreateInvoiceItemDto)
   items!: CreateInvoiceItemDto[];
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    default: 0,
+    description: 'قيمة الخصم المطلوبة (تخضع لسياسة الحد الأقصى حسب صلاحية الدور)',
+  })
   @IsOptional()
   @IsNumber()
-  @Min(0)
-  subtotal?: number;
-
-  @ApiPropertyOptional({ default: 0 })
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
+  @Min(0, { message: 'قيمة الخصم يجب ألا تكون سالبة' })
   discount?: number;
 
-  @ApiPropertyOptional({ default: 15 })
+  @ApiPropertyOptional({ description: 'سبب الخصم (إلزامي عند منح خصم)' })
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  taxRate?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  taxAmount?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  totalAmount?: number;
-
-  @ApiPropertyOptional({ default: 0 })
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  paidAmount?: number;
-
-  @ApiPropertyOptional({ enum: InvoiceStatus })
-  @IsOptional()
-  @IsEnum(InvoiceStatus)
-  status?: InvoiceStatus;
+  @IsString()
+  discountReason?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
   notes?: string;
-
-  @ApiPropertyOptional({ enum: VALID_PAYMENT_METHODS, default: 'تحويل بنكي' })
-  @IsOptional()
-  @IsString()
-  @IsIn([...VALID_PAYMENT_METHODS], { message: 'طريقة الدفع غير مدعومة' })
-  paymentMethod?: string;
 }
 
 export class RecordInvoicePaymentDto {

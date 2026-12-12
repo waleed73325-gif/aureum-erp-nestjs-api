@@ -1,8 +1,16 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { EntityStatus, Supplier } from '@prisma/client';
+import { EntityStatus, PartyType, Supplier } from '@prisma/client';
+import { toArabicRole } from '../../common/constants/roles.constant';
+import { AuthUserPayload } from '../../common/decorators/current-user.decorator';
 import { toMoney } from '../../common/utils/number.util';
+import { runAtomicTransaction } from '../../common/utils/transaction.util';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CreateSupplierDto, UpdateSupplierDto } from './dto/supplier.dto';
+import { AuditService } from '../audit/audit.service';
+import {
+  CreateSupplierDto,
+  SupplierOpeningBalanceDto,
+  UpdateSupplierDto,
+} from './dto/supplier.dto';
 
 export function mapSupplier(supplier: Supplier) {
   return {
@@ -22,7 +30,10 @@ export function mapSupplier(supplier: Supplier) {
 
 @Injectable()
 export class SuppliersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
+  ) {}
 
   async findAll() {
     const list = await this.prisma.supplier.findMany({
@@ -32,6 +43,7 @@ export class SuppliersService {
   }
 
   async create(dto: CreateSupplierDto) {
+    // Balance is ALWAYS initialized to 0 and can only change via purchases or audited opening-balance approval.
     const created = await this.prisma.supplier.create({
       data: {
         code: dto.code.trim(),
@@ -42,7 +54,7 @@ export class SuppliersService {
         company: dto.company.trim(),
         category: dto.category.trim(),
         city: dto.city.trim(),
-        balance: dto.balance ?? 0,
+        balance: 0,
         status: dto.status ?? EntityStatus.Active,
       },
     });
@@ -55,6 +67,7 @@ export class SuppliersService {
       throw new NotFoundException('المورد المطلوب غير موجود.');
     }
 
+    // Balance is intentionally immutable here; only profile fields are editable.
     const updated = await this.prisma.supplier.update({
       where: { id },
       data: {
@@ -66,11 +79,75 @@ export class SuppliersService {
         ...(dto.company !== undefined ? { company: dto.company.trim() } : {}),
         ...(dto.category !== undefined ? { category: dto.category.trim() } : {}),
         ...(dto.city !== undefined ? { city: dto.city.trim() } : {}),
-        ...(dto.balance !== undefined ? { balance: dto.balance } : {}),
         ...(dto.status !== undefined ? { status: dto.status } : {}),
       },
     });
     return mapSupplier(updated);
+  }
+
+  async recordOpeningBalance(id: string, dto: SupplierOpeningBalanceDto, actor: AuthUserPayload) {
+    const amount = toMoney(dto.amount);
+
+    const updated = await runAtomicTransaction(this.prisma, async (tx) => {
+      const supplier = await tx.supplier.findUnique({ where: { id } });
+      if (!supplier) {
+        throw new NotFoundException('المورد المطلوب غير موجود.');
+      }
+
+      const previousBalance = toMoney(supplier.balance);
+      const newBalance = toMoney(previousBalance + amount);
+
+      const saved = await tx.supplier.update({
+        where: { id },
+        data: { balance: { increment: amount } },
+      });
+
+      await tx.partyBalanceAdjustment.create({
+        data: {
+          partyType: PartyType.Supplier,
+          partyId: supplier.id,
+          partyName: supplier.name,
+          previousBalance,
+          adjustmentAmount: amount,
+          newBalance,
+          reason: dto.reason.trim(),
+          reference: dto.reference?.trim() || null,
+          approvedByUserId: actor.userId,
+          approvedByUsername: actor.username,
+        },
+      });
+
+      await this.auditService.log(
+        {
+          userId: actor.userId,
+          username: actor.username,
+          role: toArabicRole(actor.role),
+          action: 'OPENING_BALANCE',
+          entity: 'Supplier',
+          entityId: supplier.id,
+          details: `اعتماد رصيد افتتاحي للمورد ${supplier.name}: +${amount} (${previousBalance} -> ${newBalance}) | السبب: ${dto.reason.trim()}`,
+        },
+        tx,
+      );
+
+      return saved;
+    });
+
+    return mapSupplier(updated);
+  }
+
+  async getBalanceAdjustments(id: string) {
+    const rows = await this.prisma.partyBalanceAdjustment.findMany({
+      where: { partyType: PartyType.Supplier, partyId: id },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return rows.map((r) => ({
+      ...r,
+      previousBalance: toMoney(r.previousBalance),
+      adjustmentAmount: toMoney(r.adjustmentAmount),
+      newBalance: toMoney(r.newBalance),
+    }));
   }
 
   async remove(id: string): Promise<void> {

@@ -20,6 +20,13 @@ export const ARABIC_TO_ROLE: Record<string, RoleCode> = {
   WAREHOUSE: RoleCode.WAREHOUSE,
 };
 
+export const MAX_INVOICE_DISCOUNT_PERCENT_BY_ROLE: Record<RoleCode, number> = {
+  [RoleCode.ADMIN]: 50,
+  [RoleCode.SALES]: 5,
+  [RoleCode.ACCOUNTANT]: 0,
+  [RoleCode.WAREHOUSE]: 0,
+};
+
 export function toRoleCode(roleInput: string): RoleCode | null {
   return ARABIC_TO_ROLE[roleInput?.trim()] ?? null;
 }

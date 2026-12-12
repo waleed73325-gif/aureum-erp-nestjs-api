@@ -1,5 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Purchase, PurchaseItem, PurchaseStatus, TransactionType } from '@prisma/client';
+import {
+  Purchase,
+  PurchaseItem,
+  PurchaseStatus,
+  StockMovementType,
+  TransactionType,
+} from '@prisma/client';
 import { toArabicRole } from '../../common/constants/roles.constant';
 import { AuthUserPayload } from '../../common/decorators/current-user.decorator';
 import {
@@ -7,6 +13,7 @@ import {
   generateUniqueVoucherNumber,
   toMoney,
 } from '../../common/utils/number.util';
+import { runAtomicTransaction } from '../../common/utils/transaction.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { CreatePurchaseDto } from './dto/purchase.dto';
@@ -53,7 +60,7 @@ export class PurchasesService {
   }
 
   async create(dto: CreatePurchaseDto, actor: AuthUserPayload) {
-    const created = await this.prisma.$transaction(async (tx) => {
+    const created = await runAtomicTransaction(this.prisma, async (tx) => {
       const supplier = await tx.supplier.findUnique({ where: { id: dto.supplierId } });
       if (!supplier) {
         throw new BadRequestException('المورد المحدد غير موجود.');
@@ -78,8 +85,8 @@ export class PurchasesService {
         const quantity = Math.floor(Number(item.quantity));
         return {
           productId: prod.id,
-          productName: item.productName?.trim() || prod.name,
-          sku: item.sku?.trim() || prod.sku,
+          productName: prod.name,
+          sku: prod.sku,
           quantity,
           unitCost,
           total: toMoney(quantity * unitCost),
@@ -89,10 +96,7 @@ export class PurchasesService {
       const settings = await tx.companySettings.findUnique({ where: { id: 1 } });
       const defaultVatRate = toMoney(settings?.vatRate ?? 15);
       const subtotal = toMoney(normalizedItems.reduce((sum, item) => sum + item.total, 0));
-      const taxAmount =
-        dto.taxAmount !== undefined
-          ? toMoney(dto.taxAmount)
-          : toMoney(subtotal * (defaultVatRate / 100));
+      const taxAmount = toMoney(subtotal * (defaultVatRate / 100));
       const totalAmount = toMoney(subtotal + taxAmount);
       const paidAmount = Math.min(totalAmount, Math.max(0, toMoney(dto.paidAmount ?? 0)));
       const status = dto.status ?? PurchaseStatus.Pending;
@@ -116,15 +120,31 @@ export class PurchasesService {
         include: { items: true },
       });
 
-      // 1. Increase stock & update cost price immediately if status is Received
+      // 1. Atomic stock increment + StockMovement ledger entry if Received
       if (status === PurchaseStatus.Received) {
         for (const [productId, info] of aggregated.entries()) {
           const prod = productMap.get(productId)!;
-          await tx.product.update({
+          const updatedProd = await tx.product.update({
             where: { id: productId },
             data: {
-              stock: prod.stock + info.quantity,
+              stock: { increment: info.quantity },
               ...(info.unitCost !== undefined ? { costPrice: info.unitCost } : {}),
+            },
+          });
+          await tx.stockMovement.create({
+            data: {
+              productId: prod.id,
+              productName: prod.name,
+              sku: prod.sku,
+              type: StockMovementType.PURCHASE_IN,
+              quantityDelta: info.quantity,
+              previousStock: updatedProd.stock - info.quantity,
+              newStock: updatedProd.stock,
+              warehouse: 'المستودع الرئيسي',
+              reason: `توريد مشتريات بموجب أمر شراء رقم ${purchase.purchaseNumber}`,
+              reference: purchase.purchaseNumber,
+              userId: actor.userId,
+              username: actor.username,
             },
           });
         }
@@ -135,7 +155,7 @@ export class PurchasesService {
       if (unpaid > 0) {
         await tx.supplier.update({
           where: { id: supplier.id },
-          data: { balance: toMoney(toMoney(supplier.balance) + unpaid) },
+          data: { balance: { increment: unpaid } },
         });
       }
 
@@ -177,7 +197,7 @@ export class PurchasesService {
   }
 
   async markReceived(id: string, actor: AuthUserPayload) {
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const updated = await runAtomicTransaction(this.prisma, async (tx) => {
       const purchase = await tx.purchase.findUnique({
         where: { id },
         include: { items: true },
@@ -186,36 +206,50 @@ export class PurchasesService {
       if (!purchase) {
         throw new NotFoundException('أمر الشراء المطلوب غير موجود.');
       }
-      if (purchase.status !== PurchaseStatus.Pending) {
+
+      // Conditional status flip prevents double-receiving under concurrent clicks
+      const statusFlip = await tx.purchase.updateMany({
+        where: { id, status: PurchaseStatus.Pending },
+        data: { status: PurchaseStatus.Received },
+      });
+      if (statusFlip.count !== 1) {
         throw new BadRequestException('تم استلام أو إلغاء أمر الشراء مسبقاً.');
       }
 
-      const updatedPo = await tx.purchase.update({
-        where: { id },
-        data: { status: PurchaseStatus.Received },
-        include: { items: true },
-      });
-
-      const aggregated = aggregateItemsByProduct(
-        purchase.items.map((it) => ({
-          productId: it.productId,
-          quantity: it.quantity,
-          unitCost: toMoney(it.unitCost),
-        })),
-      );
-
+      const aggregated = aggregateItemsByProduct(purchase.items);
       for (const [productId, info] of aggregated.entries()) {
         const prod = await tx.product.findUnique({ where: { id: productId } });
         if (prod) {
-          await tx.product.update({
+          const updatedProd = await tx.product.update({
             where: { id: productId },
             data: {
-              stock: prod.stock + info.quantity,
+              stock: { increment: info.quantity },
               ...(info.unitCost !== undefined ? { costPrice: info.unitCost } : {}),
+            },
+          });
+          await tx.stockMovement.create({
+            data: {
+              productId: prod.id,
+              productName: prod.name,
+              sku: prod.sku,
+              type: StockMovementType.PURCHASE_IN,
+              quantityDelta: info.quantity,
+              previousStock: updatedProd.stock - info.quantity,
+              newStock: updatedProd.stock,
+              warehouse: 'المستودع الرئيسي',
+              reason: `استلام بضاعة أمر شراء رقم ${purchase.purchaseNumber}`,
+              reference: purchase.purchaseNumber,
+              userId: actor.userId,
+              username: actor.username,
             },
           });
         }
       }
+
+      const updatedPo = await tx.purchase.findUnique({
+        where: { id },
+        include: { items: true },
+      });
 
       await this.auditService.log(
         {
@@ -230,14 +264,14 @@ export class PurchasesService {
         tx,
       );
 
-      return updatedPo;
+      return updatedPo!;
     });
 
     return mapPurchase(updated);
   }
 
   async remove(id: string, actor: AuthUserPayload): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
+    await runAtomicTransaction(this.prisma, async (tx) => {
       const purchase = await tx.purchase.findUnique({
         where: { id },
         include: { items: true },
@@ -253,9 +287,31 @@ export class PurchasesService {
           for (const [productId, info] of aggregated.entries()) {
             const prod = await tx.product.findUnique({ where: { id: productId } });
             if (prod) {
-              await tx.product.update({
-                where: { id: productId },
-                data: { stock: Math.max(0, prod.stock - info.quantity) },
+              const dec = await tx.product.updateMany({
+                where: { id: productId, stock: { gte: info.quantity } },
+                data: { stock: { decrement: info.quantity } },
+              });
+              if (dec.count !== 1) {
+                throw new BadRequestException(
+                  `لا يمكن حذف أمر الشراء لأن كمية الصنف "${prod.name}" المتبقية بالمخزون أقل من الكمية المستلمة (${info.quantity}).`,
+                );
+              }
+              const refreshed = await tx.product.findUnique({ where: { id: productId } });
+              await tx.stockMovement.create({
+                data: {
+                  productId: prod.id,
+                  productName: prod.name,
+                  sku: prod.sku,
+                  type: StockMovementType.PURCHASE_REVERSAL_OUT,
+                  quantityDelta: -info.quantity,
+                  previousStock: refreshed!.stock + info.quantity,
+                  newStock: refreshed!.stock,
+                  warehouse: 'المستودع الرئيسي',
+                  reason: `عكس توريد بسبب حذف أمر الشراء رقم ${purchase.purchaseNumber}`,
+                  reference: purchase.purchaseNumber,
+                  userId: actor.userId,
+                  username: actor.username,
+                },
               });
             }
           }

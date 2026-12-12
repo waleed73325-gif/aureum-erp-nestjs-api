@@ -21,7 +21,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
-      secretOrKey: configService.get<string>('JWT_SECRET') || 'aureum-erp-fallback-secret-key',
+      secretOrKey: configService.getOrThrow<string>('JWT_SECRET'),
     });
   }
 
@@ -39,6 +39,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       username: user.username,
       fullName: user.fullName,
       role: user.role,
+      mustChangePassword: user.mustChangePassword,
     };
   }
 }

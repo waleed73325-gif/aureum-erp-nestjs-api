@@ -28,7 +28,7 @@ export class UsersService {
       throw new BadRequestException('الدور الوظيفي المحدد غير صالح.');
     }
 
-    const passwordHash = await bcrypt.hash(dto.password, 10);
+    const passwordHash = await bcrypt.hash(dto.password, 12);
     const created = await this.prisma.user.create({
       data: {
         username: dto.username.trim().toLowerCase(),
@@ -38,6 +38,7 @@ export class UsersService {
         email: dto.email.trim(),
         phone: dto.phone.trim(),
         status: dto.status ?? EntityStatus.Active,
+        mustChangePassword: true,
       },
     });
 
@@ -70,8 +71,8 @@ export class UsersService {
     }
 
     const trimmedPassword = dto.password?.trim();
-    if (trimmedPassword && trimmedPassword.length < 4) {
-      throw new BadRequestException('كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل.');
+    if (trimmedPassword && trimmedPassword.length < 8) {
+      throw new BadRequestException('كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل.');
     }
 
     const updated = await this.prisma.user.update({
@@ -83,7 +84,9 @@ export class UsersService {
         ...(dto.email !== undefined ? { email: dto.email.trim() } : {}),
         ...(dto.phone !== undefined ? { phone: dto.phone.trim() } : {}),
         ...(dto.status !== undefined ? { status: dto.status } : {}),
-        ...(trimmedPassword ? { passwordHash: await bcrypt.hash(trimmedPassword, 10) } : {}),
+        ...(trimmedPassword
+          ? { passwordHash: await bcrypt.hash(trimmedPassword, 12), mustChangePassword: true }
+          : {}),
       },
     });
 

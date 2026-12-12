@@ -1,6 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { EntityStatus } from '@prisma/client';
-import { IsEnum, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import {
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+  MinLength,
+} from 'class-validator';
 
 export class CreateProductDto {
   @ApiProperty({ example: 'PRD-1006' })
@@ -18,11 +28,6 @@ export class CreateProductDto {
   @IsNotEmpty({ message: 'التصنيف مطلوب' })
   categoryId!: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  categoryName?: string;
-
   @ApiProperty({ example: 'قطعة' })
   @IsString()
   @IsNotEmpty({ message: 'وحدة القياس مطلوبة' })
@@ -37,11 +42,6 @@ export class CreateProductDto {
   @IsNumber()
   @Min(0, { message: 'سعر البيع يجب ألا يكون سالباً' })
   sellingPrice!: number;
-
-  @ApiProperty({ example: 25 })
-  @IsInt()
-  @Min(0, { message: 'الكمية بالمخزون يجب ألا تكون سالبة' })
-  stock!: number;
 
   @ApiProperty({ example: 5 })
   @IsInt()
@@ -73,11 +73,6 @@ export class UpdateProductDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  categoryName?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
   unit?: string;
 
   @ApiPropertyOptional()
@@ -96,16 +91,37 @@ export class UpdateProductDto {
   @IsOptional()
   @IsInt()
   @Min(0)
-  stock?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsInt()
-  @Min(0)
   minStock?: number;
 
   @ApiPropertyOptional({ enum: EntityStatus })
   @IsOptional()
   @IsEnum(EntityStatus)
   status?: EntityStatus;
+}
+
+export class CreateStockMovementDto {
+  @ApiProperty({ enum: ['ADD', 'SUB', 'SET'], example: 'ADD' })
+  @IsString()
+  @IsIn(['ADD', 'SUB', 'SET'], { message: 'نوع الحركة يجب أن يكون ADD أو SUB أو SET' })
+  mode!: 'ADD' | 'SUB' | 'SET';
+
+  @ApiProperty({ example: 10 })
+  @IsInt()
+  @Min(0, { message: 'الكمية يجب ألا تكون سالبة' })
+  quantity!: number;
+
+  @ApiPropertyOptional({ example: 'المستودع الرئيسي' })
+  @IsOptional()
+  @IsString()
+  warehouse?: string;
+
+  @ApiProperty({ example: 'توريد رصيد افتتاحي / جرد فعلي معتمد' })
+  @IsString()
+  @MinLength(3, { message: 'يجب ذكر سبب الحركة المخزنية (3 أحرف على الأقل)' })
+  reason!: string;
+
+  @ApiPropertyOptional({ example: 'ADJ-2026-001' })
+  @IsOptional()
+  @IsString()
+  reference?: string;
 }

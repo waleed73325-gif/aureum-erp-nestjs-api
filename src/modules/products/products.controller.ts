@@ -13,7 +13,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { RoleCode } from '@prisma/client';
 import { AuthUserPayload, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
-import { CreateProductDto, UpdateProductDto } from './dto/product.dto';
+import { CreateProductDto, CreateStockMovementDto, UpdateProductDto } from './dto/product.dto';
 import { ProductsService } from './products.service';
 
 @ApiTags('Products')
@@ -31,16 +31,38 @@ export class ProductsController {
 
   @Post()
   @Roles(RoleCode.ADMIN, RoleCode.WAREHOUSE)
-  @ApiOperation({ summary: 'إضافة صنف جديد للمخزون' })
-  create(@Body() dto: CreateProductDto) {
-    return this.productsService.create(dto);
+  @ApiOperation({ summary: 'إضافة صنف جديد للمخزون (برصيد مبدئي 0)' })
+  create(@Body() dto: CreateProductDto, @CurrentUser() actor: AuthUserPayload) {
+    return this.productsService.create(dto, actor);
   }
 
   @Patch(':id')
   @Roles(RoleCode.ADMIN, RoleCode.WAREHOUSE)
-  @ApiOperation({ summary: 'تحديث بيانات صنف أو تسوية الرصيد' })
-  update(@Param('id') id: string, @Body() dto: UpdateProductDto) {
-    return this.productsService.update(id, dto);
+  @ApiOperation({ summary: 'تحديث بيانات بطاقة الصنف (دون المساس بالكمية مباشرة)' })
+  update(
+    @Param('id') id: string,
+    @Body() dto: UpdateProductDto,
+    @CurrentUser() actor: AuthUserPayload,
+  ) {
+    return this.productsService.update(id, dto, actor);
+  }
+
+  @Post(':id/stock-movements')
+  @Roles(RoleCode.ADMIN, RoleCode.WAREHOUSE)
+  @ApiOperation({ summary: 'تنفيذ حركة مخزنية موثّقة (إضافة / خصم / جرد) مع السبب والمستودع' })
+  createStockMovement(
+    @Param('id') id: string,
+    @Body() dto: CreateStockMovementDto,
+    @CurrentUser() actor: AuthUserPayload,
+  ) {
+    return this.productsService.createStockMovement(id, dto, actor);
+  }
+
+  @Get(':id/stock-movements')
+  @Roles(RoleCode.ADMIN, RoleCode.WAREHOUSE, RoleCode.ACCOUNTANT)
+  @ApiOperation({ summary: 'سجل الحركات المخزنية الموثقة للصنف' })
+  getStockMovements(@Param('id') id: string) {
+    return this.productsService.getStockMovements(id);
   }
 
   @Delete(':id')

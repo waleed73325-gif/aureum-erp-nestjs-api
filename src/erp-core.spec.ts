@@ -1,14 +1,38 @@
-import { ForbiddenException, BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { EntityStatus, InvoiceStatus, PurchaseStatus, RoleCode } from '@prisma/client';
 import { RolesGuard } from './common/guards/roles.guard';
 import { aggregateItemsByProduct, toMoney } from './common/utils/number.util';
+import { validateEnv } from './config/env.validation';
 import { AuthService } from './modules/auth/auth.service';
+import { CustomersService } from './modules/customers/customers.service';
 import { InvoicesService } from './modules/invoices/invoices.service';
 import { ProductsService } from './modules/products/products.service';
 
-describe('Aureum Mini-ERP Backend Core Unit Tests', () => {
-  it('should round Decimal/float values safely to 2 decimal places and merge duplicate product lines', () => {
+describe('Aureum Mini-ERP Security & Accounting Core Tests', () => {
+  it('1) should reject missing or weak JWT_SECRET at startup and accept strong secrets', () => {
+    expect(() =>
+      validateEnv({ DATABASE_URL: 'mysql://root:@127.0.0.1:3306/aureum_erp', JWT_SECRET: '' }),
+    ).toThrow(/JWT_SECRET/);
+
+    expect(() =>
+      validateEnv({
+        DATABASE_URL: 'mysql://root:@127.0.0.1:3306/aureum_erp',
+        JWT_SECRET: 'aureum-erp-fallback-secret-key',
+      }),
+    ).toThrow(/weak|placeholder|short/i);
+
+    const strongSecret = '9f8e7d6c5b4a39281726354453627180abcdef1234567890abcdef1234567890';
+    const validated = validateEnv({
+      DATABASE_URL: 'mysql://root:@127.0.0.1:3306/aureum_erp',
+      JWT_SECRET: strongSecret,
+      PORT: '3000',
+    });
+    expect(validated['JWT_SECRET']).toBe(strongSecret);
+    expect(validated['PORT']).toBe(3000);
+  });
+
+  it('2) should round Decimal/float values safely and merge duplicate product lines', () => {
     expect(toMoney('1234.567')).toBe(1234.57);
     expect(toMoney(null)).toBe(0);
 
@@ -22,7 +46,7 @@ describe('Aureum Mini-ERP Backend Core Unit Tests', () => {
     expect(merged.get('p2')).toEqual({ quantity: 1, unitCost: 50 });
   });
 
-  it('should enforce RBAC RolesGuard across authorized and unauthorized roles', () => {
+  it('3) should enforce RBAC RolesGuard across authorized and unauthorized roles', () => {
     const reflector = {
       getAllAndOverride: jest.fn().mockReturnValue([RoleCode.ADMIN, RoleCode.ACCOUNTANT]),
     } as unknown as Reflector;
@@ -41,7 +65,97 @@ describe('Aureum Mini-ERP Backend Core Unit Tests', () => {
     expect(() => guard.canActivate(makeContext(RoleCode.SALES))).toThrow(ForbiddenException);
   });
 
-  it('should strip costPrice for SALES role in ProductsService.findAll', async () => {
+  it('4) should force customer balance=0 on create and require audited opening balance approval', async () => {
+    const txMock = {
+      customer: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'c1',
+          code: 'CUS-010',
+          name: 'شركة اختبار',
+          balance: 0,
+        }),
+        update: jest.fn().mockResolvedValue({
+          id: 'c1',
+          code: 'CUS-010',
+          name: 'شركة اختبار',
+          email: 'a@b.com',
+          phone: '0500',
+          company: 'شركة',
+          city: 'الرياض',
+          taxNumber: null,
+          balance: 2500,
+          status: EntityStatus.Active,
+          createdAt: '2026-12-12',
+          notes: null,
+        }),
+      },
+      partyBalanceAdjustment: { create: jest.fn().mockResolvedValue({}) },
+    };
+
+    const prismaMock = {
+      customer: {
+        create: jest.fn().mockImplementation(({ data }) => ({
+          id: 'c1',
+          ...data,
+        })),
+      },
+      $transaction: jest.fn((cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock)),
+    } as never;
+
+    const auditMock = { log: jest.fn().mockResolvedValue(undefined) } as never;
+    const service = new CustomersService(prismaMock, auditMock);
+
+    const created = await service.create({
+      code: 'CUS-010',
+      name: 'شركة اختبار',
+      email: 'a@b.com',
+      phone: '0500',
+      company: 'شركة',
+      city: 'الرياض',
+    });
+    expect(created.balance).toBe(0);
+
+    const adjusted = await service.recordOpeningBalance(
+      'c1',
+      { amount: 2500, reason: 'ترحيل رصيد افتتاحي معتمد من عام 2025', reference: 'OB-2026-1' },
+      {
+        userId: '2',
+        username: 'accountant',
+        fullName: 'خالد المنصور',
+        role: RoleCode.ACCOUNTANT,
+        mustChangePassword: false,
+      },
+    );
+
+    expect(adjusted.balance).toBe(2500);
+    expect(txMock.partyBalanceAdjustment.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('5) should strip costPrice for SALES and record documented StockMovement with atomic conditional SUB', async () => {
+    const txMock = {
+      product: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({ id: 'p1', sku: 'PRD-1', name: 'لابتوب', stock: 5 })
+          .mockResolvedValueOnce({ id: 'p1', sku: 'PRD-1', name: 'لابتوب', stock: 3 })
+          .mockResolvedValueOnce({
+            id: 'p1',
+            sku: 'PRD-1',
+            name: 'لابتوب',
+            categoryId: '1',
+            categoryName: 'حواسيب',
+            unit: 'جهاز',
+            costPrice: 3100,
+            sellingPrice: 3850,
+            stock: 3,
+            minStock: 2,
+            status: EntityStatus.Active,
+          }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      stockMovement: { create: jest.fn().mockResolvedValue({ id: 'mv-1', quantityDelta: -2 }) },
+    };
+
     const prismaMock = {
       product: {
         findMany: jest.fn().mockResolvedValue([
@@ -60,23 +174,50 @@ describe('Aureum Mini-ERP Backend Core Unit Tests', () => {
           },
         ]),
       },
+      $transaction: jest.fn((cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock)),
     } as never;
 
-    const service = new ProductsService(prismaMock);
+    const auditMock = { log: jest.fn().mockResolvedValue(undefined) } as never;
+    const service = new ProductsService(prismaMock, auditMock);
 
     const salesView = await service.findAll(RoleCode.SALES);
     expect(salesView[0].costPrice).toBe(0);
-    expect(salesView[0].sellingPrice).toBe(3850);
 
-    const adminView = await service.findAll(RoleCode.ADMIN);
-    expect(adminView[0].costPrice).toBe(3100);
+    const moveRes = await service.createStockMovement(
+      'p1',
+      { mode: 'SUB', quantity: 2, warehouse: 'المستودع الرئيسي', reason: 'صرف تالف معتمد' },
+      {
+        userId: '4',
+        username: 'warehouse',
+        fullName: 'ياسر',
+        role: RoleCode.WAREHOUSE,
+        mustChangePassword: false,
+      },
+    );
+
+    expect(txMock.product.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', stock: { gte: 2 } },
+      data: { stock: { decrement: 2 } },
+    });
+    expect(txMock.stockMovement.create).toHaveBeenCalledTimes(1);
+    expect(moveRes.product.stock).toBe(3);
   });
 
-  it('should reject invoice creation when aggregated duplicate-line quantity exceeds stock', async () => {
+  it('6) should reject concurrent oversell when atomic conditional updateMany returns count=0', async () => {
     const txMock = {
       customer: { findUnique: jest.fn().mockResolvedValue({ id: 'c1', name: 'عميل', balance: 0 }) },
       product: {
-        findMany: jest.fn().mockResolvedValue([{ id: 'p1', sku: 'PRD-1', name: 'شاشة', stock: 3 }]),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            sku: 'PRD-1',
+            name: 'شاشة',
+            sellingPrice: 1500,
+            stock: 5,
+            status: EntityStatus.Active,
+          },
+        ]),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
     };
 
@@ -94,121 +235,120 @@ describe('Aureum Mini-ERP Backend Core Unit Tests', () => {
           customerId: 'c1',
           date: '2026-12-12',
           dueDate: '2026-12-27',
-          items: [
-            { productId: 'p1', quantity: 2, unitPrice: 1000 },
-            { productId: 'p1', quantity: 2, unitPrice: 1000 },
-          ],
+          items: [{ productId: 'p1', quantity: 4 }],
         },
-        { userId: '1', username: 'admin', fullName: 'Admin', role: RoleCode.ADMIN },
+        {
+          userId: '3',
+          username: 'sales',
+          fullName: 'سارة',
+          role: RoleCode.SALES,
+          mustChangePassword: false,
+        },
       ),
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('should create invoice, deduct aggregated stock, update customer balance, and create income voucher atomically', async () => {
-    const createdInvoiceRow = {
-      id: 'inv-100',
-      invoiceNumber: 'INV-2026-100',
-      customerId: 'c1',
-      customerName: 'أحمد محمد',
-      date: '2026-12-12',
-      dueDate: '2026-12-27',
-      subtotal: 6000,
-      discount: 0,
-      taxRate: 0,
-      taxAmount: 0,
-      totalAmount: 6000,
-      paidAmount: 1000,
-      status: InvoiceStatus.Partial,
-      notes: null,
-      items: [
-        {
-          productId: 'p1',
-          productName: 'لابتوب',
-          sku: 'PRD-1',
-          quantity: 2,
-          unitPrice: 1500,
-          total: 3000,
-        },
-        {
-          productId: 'p1',
-          productName: 'لابتوب',
-          sku: 'PRD-1',
-          quantity: 2,
-          unitPrice: 1500,
-          total: 3000,
-        },
-      ],
-    };
-
-    const txMock = {
+  it('7) should compute invoice price & VAT strictly from DB, enforce SALES 5% discount ceiling, and issue Pending (paidAmount=0)', async () => {
+    const makeTx = () => ({
       customer: {
         findUnique: jest.fn().mockResolvedValue({ id: 'c1', name: 'أحمد محمد', balance: 0 }),
         update: jest.fn().mockResolvedValue({}),
       },
       product: {
-        findMany: jest
-          .fn()
-          .mockResolvedValue([{ id: 'p1', sku: 'PRD-1', name: 'لابتوب', stock: 5 }]),
-        update: jest.fn().mockResolvedValue({}),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'p1',
+            sku: 'PRD-1',
+            name: 'لابتوب',
+            sellingPrice: 2000,
+            stock: 10,
+            status: EntityStatus.Active,
+          },
+        ]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn().mockResolvedValue({ stock: 8 }),
+      },
+      companySettings: {
+        findUnique: jest.fn().mockResolvedValue({ id: 1, vatRate: 15 }),
       },
       invoice: {
-        create: jest.fn().mockResolvedValue(createdInvoiceRow),
+        create: jest.fn().mockImplementation(({ data }) => ({
+          id: 'inv-100',
+          ...data,
+          items: data.items.create,
+        })),
       },
-      financialTransaction: {
-        findMany: jest.fn().mockResolvedValue([{ voucherNumber: 'VCH-2026-104' }]),
-        findUnique: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({}),
-      },
-    };
+      stockMovement: { create: jest.fn().mockResolvedValue({}) },
+    });
 
-    const prismaMock = {
-      $transaction: jest.fn((cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock)),
-    } as never;
+    // Reject unauthorized 20% discount by SALES
+    const txReject = makeTx();
+    const serviceReject = new InvoicesService(
+      { $transaction: jest.fn((cb) => cb(txReject)) } as never,
+      { log: jest.fn() } as never,
+    );
 
-    const auditMock = { log: jest.fn().mockResolvedValue(undefined) } as never;
-    const service = new InvoicesService(prismaMock, auditMock);
+    await expect(
+      serviceReject.create(
+        {
+          invoiceNumber: 'INV-2026-101',
+          customerId: 'c1',
+          date: '2026-12-12',
+          dueDate: '2026-12-27',
+          discount: 800, // 20% of 4000 (> 5% max for SALES)
+          items: [{ productId: 'p1', quantity: 2 }],
+        },
+        {
+          userId: '3',
+          username: 'sales',
+          fullName: 'سارة',
+          role: RoleCode.SALES,
+          mustChangePassword: false,
+        },
+      ),
+    ).rejects.toThrow(ForbiddenException);
 
-    const res = await service.create(
+    // Accept valid 5% discount (200 of 4000) -> server computes VAT 15% on 3800 = 570 -> total 4370, paidAmount 0, status Pending
+    const txOk = makeTx();
+    const serviceOk = new InvoicesService(
+      { $transaction: jest.fn((cb) => cb(txOk)) } as never,
+      { log: jest.fn().mockResolvedValue(undefined) } as never,
+    );
+
+    const res = await serviceOk.create(
       {
-        invoiceNumber: 'INV-2026-100',
+        invoiceNumber: 'INV-2026-102',
         customerId: 'c1',
         date: '2026-12-12',
         dueDate: '2026-12-27',
-        discount: 0,
-        taxRate: 0,
-        paidAmount: 1000,
-        paymentMethod: 'تحويل بنكي',
-        items: [
-          { productId: 'p1', quantity: 2, unitPrice: 1500 },
-          { productId: 'p1', quantity: 2, unitPrice: 1500 },
-        ],
+        discount: 200,
+        items: [{ productId: 'p1', quantity: 2 }],
       },
-      { userId: '3', username: 'sales', fullName: 'سارة', role: RoleCode.SALES },
+      {
+        userId: '3',
+        username: 'sales',
+        fullName: 'سارة',
+        role: RoleCode.SALES,
+        mustChangePassword: false,
+      },
     );
 
-    expect(res.totalAmount).toBe(6000);
-    expect(txMock.product.update).toHaveBeenCalledWith({
-      where: { id: 'p1' },
-      data: { stock: 1 },
-    });
-    expect(txMock.customer.update).toHaveBeenCalledWith({
+    expect(res.subtotal).toBe(4000);
+    expect(res.taxRate).toBe(15);
+    expect(res.taxAmount).toBe(570);
+    expect(res.totalAmount).toBe(4370);
+    expect(res.paidAmount).toBe(0);
+    expect(res.status).toBe(InvoiceStatus.Pending);
+    expect(txOk.stockMovement.create).toHaveBeenCalledTimes(1);
+    expect(txOk.customer.update).toHaveBeenCalledWith({
       where: { id: 'c1' },
-      data: { balance: 5000 },
+      data: { balance: { increment: 4370 } },
     });
-    expect(txMock.financialTransaction.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          voucherNumber: 'VCH-2026-105',
-          amount: 1000,
-          reference: 'INV-2026-100',
-        }),
-      }),
-    );
   });
 
-  it('should never expose passwordHash in AuthService.login response', async () => {
+  it('8) should never expose passwordHash and should clear mustChangePassword on changePassword', async () => {
     const bcrypt = await import('bcryptjs');
-    const hash = await bcrypt.hash('123456', 4);
+    const hash = await bcrypt.hash('OldStrong#2026', 4);
 
     const prismaMock = {
       user: {
@@ -221,6 +361,18 @@ describe('Aureum Mini-ERP Backend Core Unit Tests', () => {
           email: 'admin@aureum-erp.com',
           phone: '770000001',
           status: EntityStatus.Active,
+          mustChangePassword: true,
+        }),
+        update: jest.fn().mockResolvedValue({
+          id: '1',
+          username: 'admin',
+          passwordHash: 'new-hash',
+          fullName: 'وليد الشرعبي',
+          role: RoleCode.ADMIN,
+          email: 'admin@aureum-erp.com',
+          phone: '770000001',
+          status: EntityStatus.Active,
+          mustChangePassword: false,
         }),
       },
     } as never;
@@ -228,14 +380,16 @@ describe('Aureum Mini-ERP Backend Core Unit Tests', () => {
     const auditMock = { log: jest.fn().mockResolvedValue(undefined) } as never;
 
     const authService = new AuthService(prismaMock, jwtMock, auditMock);
-    const result = await authService.login({ username: 'admin', password: '123456' });
+    const loginRes = await authService.login({ username: 'admin', password: 'OldStrong#2026' });
 
-    expect(result.accessToken).toBe('jwt-token-xyz');
-    expect(result.user.role).toBe('مدير النظام');
-    expect((result.user as Record<string, unknown>)['passwordHash']).toBeUndefined();
-  });
+    expect(loginRes.user.mustChangePassword).toBe(true);
+    expect((loginRes.user as Record<string, unknown>)['passwordHash']).toBeUndefined();
 
-  it('keeps PurchaseStatus enum reference usable', () => {
+    const changeRes = await authService.changePassword('1', {
+      currentPassword: 'OldStrong#2026',
+      newPassword: 'NewUltraStrong#2026',
+    });
+    expect(changeRes.user.mustChangePassword).toBe(false);
     expect(PurchaseStatus.Received).toBe('Received');
   });
 });

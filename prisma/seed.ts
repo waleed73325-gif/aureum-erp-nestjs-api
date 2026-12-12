@@ -5,14 +5,45 @@ import {
   PrismaClient,
   PurchaseStatus,
   RoleCode,
+  StockMovementType,
   TransactionType,
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import * as crypto from 'crypto';
 
 const prisma = new PrismaClient();
 
+const FORBIDDEN_WEAK_PASSWORDS = new Set([
+  '123456',
+  '12345678',
+  'password',
+  'admin',
+  'admin123',
+  'qwerty',
+]);
+
+function generateStrongInitialPassword(): string {
+  return `Aur#${crypto.randomBytes(12).toString('base64url')}`;
+}
+
+function resolveInitialPassword(envKey: string): { password: string; generated: boolean } {
+  const fromEnv = process.env[envKey]?.trim();
+  if (fromEnv) {
+    if (fromEnv.length < 8 || FORBIDDEN_WEAK_PASSWORDS.has(fromEnv.toLowerCase())) {
+      throw new Error(
+        `[SECURITY] ${envKey} is too weak or uses a forbidden default password. Provide at least 8 strong characters.`,
+      );
+    }
+    return { password: fromEnv, generated: false };
+  }
+  return { password: generateStrongInitialPassword(), generated: true };
+}
+
 async function main(): Promise<void> {
-  console.log('Seeding Aureum Mini-ERP MySQL database...');
+  const isProduction = process.env.NODE_ENV === 'production';
+  console.log(
+    `Seeding Aureum Mini-ERP MySQL database (mode: ${isProduction ? 'production' : 'development'})...`,
+  );
 
   // 1. Company Settings Singleton
   await prisma.companySettings.upsert({
@@ -34,60 +65,105 @@ async function main(): Promise<void> {
     },
   });
 
-  // 2. Users (default password: 123456 hashed via bcryptjs)
-  const passwordHash = await bcrypt.hash('123456', 10);
-  const seedUsers = [
-    {
-      id: '1',
-      username: 'admin',
-      passwordHash,
-      fullName: 'وليد الشرعبي',
-      role: RoleCode.ADMIN,
-      email: 'admin@aureum-erp.com',
-      phone: '770000001',
-      status: EntityStatus.Active,
-    },
-    {
-      id: '2',
-      username: 'accountant',
-      passwordHash,
-      fullName: 'خالد المنصور',
-      role: RoleCode.ACCOUNTANT,
-      email: 'finance@aureum-erp.com',
-      phone: '770000015',
-      status: EntityStatus.Active,
-    },
-    {
-      id: '3',
-      username: 'sales',
-      passwordHash,
-      fullName: 'سارة العتيبي',
-      role: RoleCode.SALES,
-      email: 'sales@aureum-erp.com',
-      phone: '770000022',
-      status: EntityStatus.Active,
-    },
-    {
-      id: '4',
-      username: 'warehouse',
-      passwordHash,
-      fullName: 'ياسر القحطاني',
-      role: RoleCode.WAREHOUSE,
-      email: 'warehouse@aureum-erp.com',
-      phone: '770000039',
-      status: EntityStatus.Active,
-    },
-  ];
+  // 2. Bootstrap Admin Account (never uses hardcoded 123456, never resets existing password on re-seed)
+  const existingAdmin = await prisma.user.findUnique({ where: { username: 'admin' } });
+  if (!existingAdmin) {
+    const adminCred = resolveInitialPassword('SEED_ADMIN_PASSWORD');
+    const adminHash = await bcrypt.hash(adminCred.password, 12);
 
-  for (const user of seedUsers) {
-    await prisma.user.upsert({
-      where: { username: user.username },
-      update: {},
-      create: user,
+    await prisma.user.create({
+      data: {
+        id: '1',
+        username: 'admin',
+        passwordHash: adminHash,
+        fullName: 'وليد الشرعبي',
+        role: RoleCode.ADMIN,
+        email: 'admin@aureum-erp.com',
+        phone: '770000001',
+        status: EntityStatus.Active,
+        mustChangePassword: true,
+      },
     });
+
+    if (adminCred.generated) {
+      console.log('==============================================================');
+      console.log('[ONE-TIME BOOTSTRAP] Generated initial ADMIN password:');
+      console.log(`  username: admin`);
+      console.log(`  password: ${adminCred.password}`);
+      console.log('  (Admin MUST change this password on first login.)');
+      console.log('==============================================================');
+    } else {
+      console.log('Created admin account from SEED_ADMIN_PASSWORD (mustChangePassword=true).');
+    }
+  } else {
+    console.log('Admin account already exists — preserving existing password unchanged.');
   }
 
-  // 3. Customers
+  // In production, do NOT create demo accounts or sample business data automatically
+  if (isProduction) {
+    console.log('Production mode detected: skipped demo users & sample records.');
+    return;
+  }
+
+  // 3. Development-only Demo Users (created only if missing; never resets existing passwords)
+  if (process.env.SEED_DEMO_USERS !== 'false') {
+    const demoCred = resolveInitialPassword('SEED_DEMO_PASSWORD');
+    const demoHash = await bcrypt.hash(demoCred.password, 10);
+    let createdAnyDemo = false;
+
+    const demoUsers = [
+      {
+        id: '2',
+        username: 'accountant',
+        fullName: 'خالد المنصور',
+        role: RoleCode.ACCOUNTANT,
+        email: 'finance@aureum-erp.com',
+        phone: '770000015',
+      },
+      {
+        id: '3',
+        username: 'sales',
+        fullName: 'سارة العتيبي',
+        role: RoleCode.SALES,
+        email: 'sales@aureum-erp.com',
+        phone: '770000022',
+      },
+      {
+        id: '4',
+        username: 'warehouse',
+        fullName: 'ياسر القحطاني',
+        role: RoleCode.WAREHOUSE,
+        email: 'warehouse@aureum-erp.com',
+        phone: '770000039',
+      },
+    ];
+
+    for (const demo of demoUsers) {
+      const exists = await prisma.user.findUnique({ where: { username: demo.username } });
+      if (!exists) {
+        await prisma.user.create({
+          data: {
+            ...demo,
+            passwordHash: demoHash,
+            status: EntityStatus.Active,
+            mustChangePassword: true,
+          },
+        });
+        createdAnyDemo = true;
+      }
+    }
+
+    if (createdAnyDemo && demoCred.generated) {
+      console.log('==============================================================');
+      console.log(
+        '[DEV ONLY] Generated initial password for demo accounts (accountant/sales/warehouse):',
+      );
+      console.log(`  password: ${demoCred.password}`);
+      console.log('==============================================================');
+    }
+  }
+
+  // 4. Customers
   const seedCustomers = [
     {
       id: '1',
@@ -155,7 +231,7 @@ async function main(): Promise<void> {
     });
   }
 
-  // 4. Suppliers
+  // 5. Suppliers
   const seedSuppliers = [
     {
       id: '1',
@@ -206,28 +282,12 @@ async function main(): Promise<void> {
     });
   }
 
-  // 5. Categories
+  // 6. Categories
   const seedCategories = [
-    {
-      id: '1',
-      name: 'أجهزة حاسوب محمولة',
-      description: 'حواسيب محمولة للأعمال والشركات',
-    },
-    {
-      id: '2',
-      name: 'شاشات وملحقات عرض',
-      description: 'شاشات احترافية وأجهزة عرض ضوئي',
-    },
-    {
-      id: '3',
-      name: 'شبكات وخوادم',
-      description: 'مقويات شبكة، سويتشات، ووحدات تخزين',
-    },
-    {
-      id: '4',
-      name: 'طابعات ومستلزمات مكتبية',
-      description: 'طابعات ليزر وماسحات ضوئية وأحبار',
-    },
+    { id: '1', name: 'أجهزة حاسوب محمولة', description: 'حواسيب محمولة للأعمال والشركات' },
+    { id: '2', name: 'شاشات وملحقات عرض', description: 'شاشات احترافية وأجهزة عرض ضوئي' },
+    { id: '3', name: 'شبكات وخوادم', description: 'مقويات شبكة، سويتشات، ووحدات تخزين' },
+    { id: '4', name: 'طابعات ومستلزمات مكتبية', description: 'طابعات ليزر وماسحات ضوئية وأحبار' },
   ];
 
   for (const category of seedCategories) {
@@ -238,7 +298,7 @@ async function main(): Promise<void> {
     });
   }
 
-  // 6. Products
+  // 7. Products + Documented Opening Stock Movements
   const seedProducts = [
     {
       id: '1',
@@ -308,14 +368,31 @@ async function main(): Promise<void> {
   ];
 
   for (const product of seedProducts) {
-    await prisma.product.upsert({
-      where: { sku: product.sku },
-      update: {},
-      create: product,
-    });
+    const existing = await prisma.product.findUnique({ where: { sku: product.sku } });
+    if (!existing) {
+      await prisma.product.create({
+        data: {
+          ...product,
+          stockMovements: {
+            create: {
+              productName: product.name,
+              sku: product.sku,
+              type: StockMovementType.OPENING,
+              quantityDelta: product.stock,
+              previousStock: 0,
+              newStock: product.stock,
+              warehouse: 'المستودع الرئيسي',
+              reason: 'رصيد افتتاحي أولي للنظام',
+              reference: 'INIT-SEED',
+              username: 'system-seed',
+            },
+          },
+        },
+      });
+    }
   }
 
-  // 7. Invoices + Items
+  // 8. Invoices + Items
   const seedInvoices = [
     {
       id: '1',
@@ -438,15 +515,12 @@ async function main(): Promise<void> {
     if (!existing) {
       const { items, ...invoiceData } = inv;
       await prisma.invoice.create({
-        data: {
-          ...invoiceData,
-          items: { create: items },
-        },
+        data: { ...invoiceData, items: { create: items } },
       });
     }
   }
 
-  // 8. Purchases + Items
+  // 9. Purchases + Items
   const seedPurchases = [
     {
       id: '1',
@@ -503,15 +577,12 @@ async function main(): Promise<void> {
     if (!existing) {
       const { items, ...purchaseData } = po;
       await prisma.purchase.create({
-        data: {
-          ...purchaseData,
-          items: { create: items },
-        },
+        data: { ...purchaseData, items: { create: items } },
       });
     }
   }
 
-  // 9. Financial Transactions
+  // 10. Financial Transactions
   const seedTransactions = [
     {
       id: '1',
@@ -571,7 +642,7 @@ async function main(): Promise<void> {
     });
   }
 
-  // 10. Employees
+  // 11. Employees
   const seedEmployees = [
     {
       id: '1',

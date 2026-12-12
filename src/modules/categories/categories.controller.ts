@@ -9,7 +9,7 @@ import { CreateCategoryDto } from './dto/category.dto';
 @ApiBearerAuth()
 @Controller('categories')
 export class CategoriesController {
-  constructor(private readonly categoriesService: CategoriesService) { }
+  constructor(private readonly categoriesService: CategoriesService) {}
 
   @Get()
   @Roles(RoleCode.ADMIN, RoleCode.WAREHOUSE, RoleCode.SALES, RoleCode.ACCOUNTANT)

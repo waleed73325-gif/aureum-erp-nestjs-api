@@ -1,6 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { EntityStatus } from '@prisma/client';
-import { IsEmail, IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import {
+  IsEmail,
+  IsEnum,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+  MinLength,
+} from 'class-validator';
 
 export class CreateCustomerDto {
   @ApiProperty({ example: 'CUS-005' })
@@ -34,12 +43,6 @@ export class CreateCustomerDto {
   @IsOptional()
   @IsString()
   taxNumber?: string;
-
-  @ApiPropertyOptional({ default: 0 })
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  balance?: number;
 
   @ApiPropertyOptional({ enum: EntityStatus, default: EntityStatus.Active })
   @IsOptional()
@@ -93,12 +96,6 @@ export class UpdateCustomerDto {
   @IsString()
   taxNumber?: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  balance?: number;
-
   @ApiPropertyOptional({ enum: EntityStatus })
   @IsOptional()
   @IsEnum(EntityStatus)
@@ -108,4 +105,21 @@ export class UpdateCustomerDto {
   @IsOptional()
   @IsString()
   notes?: string;
+}
+
+export class OpeningBalanceDto {
+  @ApiProperty({ example: 2500, description: 'مبلغ الرصيد الافتتاحي المعتمد' })
+  @IsNumber()
+  @Min(0.01, { message: 'مبلغ الرصيد الافتتاحي يجب أن يكون أكبر من الصفر' })
+  amount!: number;
+
+  @ApiProperty({ example: 'ترحيل رصيد افتتاحي من السنة المالية 2025' })
+  @IsString()
+  @MinLength(5, { message: 'يرجى كتابة سبب واضح للرصيد الافتتاحي (5 أحرف على الأقل)' })
+  reason!: string;
+
+  @ApiPropertyOptional({ example: 'OB-2026-001' })
+  @IsOptional()
+  @IsString()
+  reference?: string;
 }

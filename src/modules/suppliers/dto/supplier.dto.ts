@@ -1,6 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { EntityStatus } from '@prisma/client';
-import { IsEmail, IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import {
+  IsEmail,
+  IsEnum,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+  MinLength,
+} from 'class-validator';
 
 export class CreateSupplierDto {
   @ApiProperty({ example: 'SUP-004' })
@@ -37,12 +46,6 @@ export class CreateSupplierDto {
   @ApiProperty()
   @IsString()
   city!: string;
-
-  @ApiPropertyOptional({ default: 0 })
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  balance?: number;
 
   @ApiPropertyOptional({ enum: EntityStatus, default: EntityStatus.Active })
   @IsOptional()
@@ -91,14 +94,25 @@ export class UpdateSupplierDto {
   @IsString()
   city?: string;
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  balance?: number;
-
   @ApiPropertyOptional({ enum: EntityStatus })
   @IsOptional()
   @IsEnum(EntityStatus)
   status?: EntityStatus;
+}
+
+export class SupplierOpeningBalanceDto {
+  @ApiProperty({ example: 3000, description: 'مبلغ الرصيد الافتتاحي المعتمد للمورد' })
+  @IsNumber()
+  @Min(0.01, { message: 'مبلغ الرصيد الافتتاحي يجب أن يكون أكبر من الصفر' })
+  amount!: number;
+
+  @ApiProperty({ example: 'رصيد افتتاحي دائن مرحل للمورد من السنة السابقة' })
+  @IsString()
+  @MinLength(5, { message: 'يرجى كتابة سبب واضح للرصيد الافتتاحي (5 أحرف على الأقل)' })
+  reason!: string;
+
+  @ApiPropertyOptional({ example: 'SOB-2026-001' })
+  @IsOptional()
+  @IsString()
+  reference?: string;
 }

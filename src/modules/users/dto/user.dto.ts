@@ -8,9 +8,9 @@ export class CreateUserDto {
   @IsNotEmpty({ message: 'اسم المستخدم مطلوب' })
   username!: string;
 
-  @ApiProperty({ example: '123456' })
+  @ApiProperty({ example: 'StrongPass#2026' })
   @IsString()
-  @MinLength(4, { message: 'كلمة المرور يجب أن تكون 4 أحرف على الأقل' })
+  @MinLength(8, { message: 'كلمة المرور يجب أن تكون 8 أحرف على الأقل' })
   password!: string;
 
   @ApiProperty({ example: 'محمود العلي' })

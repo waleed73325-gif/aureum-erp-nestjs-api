@@ -43,6 +43,22 @@ enum EmployeeStatus {
   Inactive
 }
 
+enum PartyType {
+  Customer
+  Supplier
+}
+
+enum StockMovementType {
+  OPENING
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  AUDIT_SET
+  SALE_OUT
+  SALE_REVERSAL_IN
+  PURCHASE_IN
+  PURCHASE_REVERSAL_OUT
+}
+
 model CompanySettings {
   id             Int      @id @default(1)
   companyName    String   @db.VarChar(191)
@@ -62,16 +78,17 @@ model CompanySettings {
 }
 
 model User {
-  id           String       @id @default(cuid()) @db.VarChar(36)
-  username     String       @unique @db.VarChar(191)
-  passwordHash String       @db.VarChar(255)
-  fullName     String       @db.VarChar(191)
-  role         RoleCode     @default(SALES)
-  email        String       @db.VarChar(191)
-  phone        String       @db.VarChar(50)
-  status       EntityStatus @default(Active)
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
+  id                 String       @id @default(cuid()) @db.VarChar(36)
+  username           String       @unique @db.VarChar(191)
+  passwordHash       String       @db.VarChar(255)
+  fullName           String       @db.VarChar(191)
+  role               RoleCode     @default(SALES)
+  email              String       @db.VarChar(191)
+  phone              String       @db.VarChar(50)
+  status             EntityStatus @default(Active)
+  mustChangePassword Boolean      @default(false)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
 
   @@map("users")
 }
@@ -116,6 +133,24 @@ model Supplier {
   @@map("suppliers")
 }
 
+model PartyBalanceAdjustment {
+  id                 String    @id @default(cuid()) @db.VarChar(36)
+  partyType          PartyType
+  partyId            String    @db.VarChar(36)
+  partyName          String    @db.VarChar(191)
+  previousBalance    Decimal   @db.Decimal(18, 2)
+  adjustmentAmount   Decimal   @db.Decimal(18, 2)
+  newBalance         Decimal   @db.Decimal(18, 2)
+  reason             String    @db.Text
+  reference          String?   @db.VarChar(191)
+  approvedByUserId   String?   @db.VarChar(36)
+  approvedByUsername String    @db.VarChar(191)
+  createdAt          DateTime  @default(now())
+
+  @@index([partyType, partyId, createdAt])
+  @@map("party_balance_adjustments")
+}
+
 model Category {
   id          String    @id @default(cuid()) @db.VarChar(36)
   name        String    @unique @db.VarChar(191)
@@ -144,11 +179,34 @@ model Product {
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
 
-  invoiceItems  InvoiceItem[]
-  purchaseItems PurchaseItem[]
+  invoiceItems   InvoiceItem[]
+  purchaseItems  PurchaseItem[]
+  stockMovements StockMovement[]
 
   @@index([categoryId])
   @@map("products")
+}
+
+model StockMovement {
+  id            String            @id @default(cuid()) @db.VarChar(36)
+  productId     String            @db.VarChar(36)
+  product       Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productName   String            @db.VarChar(191)
+  sku           String            @db.VarChar(191)
+  type          StockMovementType
+  quantityDelta Int
+  previousStock Int
+  newStock      Int
+  warehouse     String            @default("المستودع الرئيسي") @db.VarChar(120)
+  reason        String            @db.Text
+  reference     String?           @db.VarChar(191)
+  userId        String?           @db.VarChar(36)
+  username      String            @db.VarChar(191)
+  createdAt     DateTime          @default(now())
+
+  @@index([productId, createdAt])
+  @@index([reference])
+  @@map("stock_movements")
 }
 
 model Invoice {
